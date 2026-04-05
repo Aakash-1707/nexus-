@@ -13,7 +13,7 @@ import asyncio
 import time
 from typing import Optional
 
-from google import genai
+import google.generativeai as genai
 from google.generativeai.types import content_types
 
 from .websocket_manager import manager
@@ -26,6 +26,35 @@ from .models.prompts import (
     SYSTEM_PROMPT, PLAN_PROMPT, TOOL_SELECT_PROMPT,
     SYNTHESIZE_PROMPT, QUIZ_PROMPT, ADVISOR_PROMPT, REPORT_PROMPT
 )
+
+# JSON Schema keys not supported by Gemini's protobuf Schema (e.g. OpenAPI "default")
+_GEMINI_SCHEMA_SKIP = frozenset({"default", "$schema", "additionalProperties"})
+
+
+def _strip_unsupported_schema_fields(obj):
+    if isinstance(obj, dict):
+        return {
+            k: _strip_unsupported_schema_fields(v)
+            for k, v in obj.items()
+            if k not in _GEMINI_SCHEMA_SKIP
+        }
+    if isinstance(obj, list):
+        return [_strip_unsupported_schema_fields(x) for x in obj]
+    return obj
+
+
+def _tool_schema_specs(tools: dict) -> list[tuple[str, str, dict]]:
+    """(name, description, parameters) for each tool, safe for Gemini / Vertex schemas."""
+    specs: list[tuple[str, str, dict]] = []
+    for t in tools.values():
+        fd = t.get_function_declaration()
+        params = fd.get("parameters")
+        if params is not None:
+            params = _strip_unsupported_schema_fields(params)
+        else:
+            params = {"type": "object", "properties": {}}
+        specs.append((fd["name"], fd.get("description") or "", params))
+    return specs
 
 
 class NexusAgent:
@@ -53,36 +82,50 @@ class NexusAgent:
             "generate_chart": ChartGenTool(),
         }
         
-        # Initialize Gemini (or mock mode if no key)
-        api_key = os.getenv("GOOGLE_API_KEY", "")
-        
-        if not api_key:
-            print("[NEXUS] No GOOGLE_API_KEY found — running in MOCK MODE")
-            self.mock_mode = True
-            self.model = None
-        else:
-            genai.configure(api_key=api_key)
-            model_name = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
-            
-            # Build function declarations for Gemini
-            tool_declarations = [
-                genai.protos.Tool(
-                    function_declarations=[
-                        genai.protos.FunctionDeclaration(
-                            name=t.name,
-                            description=t.description,
-                            parameters=content_types.to_proto(t.get_function_declaration()["parameters"])
-                        )
-                        for t in self.tools.values()
-                    ]
-                )
+        # Gemini: Vertex AI (project + ADC / service account) OR AI Studio API key
+        project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
+        api_key = os.getenv("GOOGLE_API_KEY", "").strip()
+        model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        specs = _tool_schema_specs(self.tools)
+
+        if project:
+            import vertexai
+            from vertexai.generative_models import FunctionDeclaration, GenerativeModel, Tool
+
+            location = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1").strip()
+            vertexai.init(project=project, location=location)
+            declarations = [
+                FunctionDeclaration(name=n, description=desc, parameters=params)
+                for n, desc, params in specs
             ]
-            
+            self.model = GenerativeModel(
+                model_name,
+                tools=[Tool(function_declarations=declarations)],
+                system_instruction=SYSTEM_PROMPT,
+            )
+            print(
+                f"[NEXUS] Using Vertex AI (project={project}, location={location}, model={model_name})"
+            )
+        elif api_key:
+            genai.configure(api_key=api_key)
+            function_declarations = [
+                content_types.FunctionDeclaration(
+                    name=n, description=desc, parameters=params,
+                )
+                for n, desc, params in specs
+            ]
             self.model = genai.GenerativeModel(
                 model_name=model_name,
                 system_instruction=SYSTEM_PROMPT,
-                tools=tool_declarations,
+                tools=function_declarations,
             )
+            print("[NEXUS] Using Gemini API (GOOGLE_API_KEY)")
+        else:
+            print(
+                "[NEXUS] No GOOGLE_CLOUD_PROJECT or GOOGLE_API_KEY — running in MOCK MODE"
+            )
+            self.mock_mode = True
+            self.model = None
     
     # ─── Main Agent Loop ──────────────────────────────────────────
     

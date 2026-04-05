@@ -43,11 +43,21 @@ export function useNexusAgent() {
   const [status, setStatus] = useState('idle'); // idle, running, paused, complete, error
   const [sessionId, setSessionId] = useState(null);
   const [launchError, setLaunchError] = useState(null);
-  
+  const [launching, setLaunching] = useState(false);
+
   const wsRef = useRef(null);
 
   // ─── Connect WebSocket ──────────────────────────────────────
   const connectWS = useCallback((sid) => {
+    if (wsRef.current) {
+      try {
+        wsRef.current.close();
+      } catch {
+        /* ignore */
+      }
+      wsRef.current = null;
+    }
+
     const ws = new WebSocket(streamWsUrl(sid));
     
     ws.onopen = () => {
@@ -55,7 +65,13 @@ export function useNexusAgent() {
     };
     
     ws.onmessage = (event) => {
-      const msg = JSON.parse(event.data);
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        console.warn('[Nexus] Invalid WebSocket message');
+        return;
+      }
       
       // Skip heartbeats
       if (msg.type === 'heartbeat') return;
@@ -145,7 +161,8 @@ export function useNexusAgent() {
     setAdvisor(null);
     setReport(null);
     setStatus('running');
-    
+    setLaunching(true);
+
     try {
       const res = await fetch(apiPath('/api/agent/launch'), {
         method: 'POST',
@@ -190,6 +207,8 @@ export function useNexusAgent() {
           : err?.message || 'Launch failed.'
       );
       setStatus('error');
+    } finally {
+      setLaunching(false);
     }
   }, [connectWS]);
 
@@ -233,7 +252,8 @@ export function useNexusAgent() {
     status,
     sessionId,
     launchError,
-    
+    launching,
+
     // Actions
     launch,
     pause,

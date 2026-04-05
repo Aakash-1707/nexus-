@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { useNexusAgent } from "./hooks/useNexusAgent";
 /* ══════════════════════════════════════════════════════════════════════
    NEXUS — FINAL EDITION
@@ -11,6 +11,12 @@ const C = {
   amber: "#ffab00", red: "#ff5252",
   text: "#ffffff", sub: "rgba(255,255,255,0.55)", dim: "rgba(255,255,255,0.25)",
   border: "rgba(255,255,255,0.08)", glass: "rgba(255,255,255,0.03)",
+};
+
+const TOOL_LABELS = {
+  web_search: "Web Search",
+  analyze_data: "Data Analyzer",
+  generate_chart: "Chart Gen",
 };
 
 // ═══════════════ PHYSICS CANVAS ═════════════════════════════════════
@@ -298,25 +304,6 @@ function DataPointsStrip({ points }) {
 }
 
 // ═══════════════ DATA ═══════════════════════════════════════════════
-const TASKS = [
-  { id: 1, label: "Identify top companies", st: "done", tool: "Web Search", time: "3.2s", out: "Found 12 companies across 4 regions" },
-  { id: 2, label: "Analyze funding rounds", st: "done", tool: "Data Analyzer", time: "5.1s", out: "Total funding: $4.2B across Series A-D" },
-  { id: 3, label: "Compare technologies", st: "active", tool: "Web Search", time: "2.8s", out: "Streaming results..." },
-  { id: 4, label: "Identify market gaps", st: "pending", tool: "Analyzer", time: "—", out: "" },
-  { id: 5, label: "Suggest follow-ups", st: "pending", tool: "Advisor", time: "—", out: "" },
-  { id: 6, label: "Generate report", st: "pending", tool: "Chart Gen", time: "—", out: "" },
-];
-
-const STREAM = [
-  { type: "think", text: "Decomposing goal into subtasks: market players, funding analysis, technology comparison, gap analysis..." },
-  { type: "act", text: "Web Search → \"top EV charging startups India 2026\"" },
-  { type: "data", text: "12 companies found. Key players: Tata Power, Ather Energy, ChargeZone, Statiq, Exponent." },
-  { type: "think", text: "Analyzing funding data to compare scale and growth trajectories..." },
-  { type: "act", text: "Data Analyzer → processing 12 companies, Series A-D" },
-  { type: "data", text: "Total: $4.2B. Tata Power $1.8B (43%), Ather $780M (19%). Battery-swap 340% YoY." },
-  { type: "think", text: "Gap detected — rural charging <5% penetration despite 40% projected EV growth in tier-2/3 cities." },
-];
-
 const QUIZ = [
   { q: "Which company leads total funding in India's EV charging sector?", opts: ["Ather Energy", "Tata Power", "ChargeZone", "Exponent"], ans: 1, why: "Tata Power leads at $1.8B — 43% of the total $4.2B." },
   { q: "What is the YoY growth rate for battery swapping?", opts: ["120%", "210%", "340%", "480%"], ans: 2, why: "Battery swapping shows 340% YoY growth in urban two-wheeler segments." },
@@ -325,7 +312,6 @@ const QUIZ = [
 
 // ═══════════════ MAIN APP ══════════════════════════════════════════
 export default function Nexus() {
-  const [paused, setPaused] = useState(false);
   const [qi, setQi] = useState(0);
   const [qSel, setQSel] = useState(null);
   const [qScore, setQScore] = useState(0);
@@ -333,7 +319,56 @@ export default function Nexus() {
   const [qDone, setQDone] = useState(false);
   const [expAdv, setExpAdv] = useState(null);
   const [goal, setGoal] = useState("");
-  const { tasks, stream, quiz, advisor, report, status, launch, launchError } = useNexusAgent();
+  const {
+    tasks,
+    stream,
+    status,
+    launch,
+    launchError,
+    launching,
+    pause,
+    resume,
+    redirect,
+  } = useNexusAgent();
+
+  const isPaused = status === "paused";
+
+  const graphTasks = useMemo(() => {
+    if (!tasks.length) return [];
+    return tasks.map((t) => ({
+      id: t.id,
+      label: t.label,
+      st:
+        t.status === "done"
+          ? "done"
+          : t.status === "active"
+            ? "active"
+            : t.status === "failed"
+              ? "failed"
+              : "pending",
+      tool: TOOL_LABELS[t.tool] || t.tool || "Tool",
+      time: t.duration || "—",
+      out: t.result || "",
+    }));
+  }, [tasks]);
+
+  const streamItems = useMemo(() => {
+    if (stream.length > 0) return stream;
+    if (status === "running")
+      return [{ type: "think", text: "Starting… waiting for the first update from the agent." }];
+    return [{ type: "think", text: "Live stream appears here after you launch a research goal above." }];
+  }, [stream, status]);
+
+  const navPulse =
+    status === "paused"
+      ? { col: C.amber, label: "PAUSED" }
+      : status === "error"
+        ? { col: C.red, label: "ERROR" }
+        : status === "complete"
+          ? { col: C.green, label: "DONE" }
+          : status === "running"
+            ? { col: C.green, label: "LIVE" }
+            : { col: C.dim, label: "READY" };
 
   const pickQ = (idx) => {
     if (qSel !== null) return;
@@ -366,8 +401,8 @@ export default function Nexus() {
           ))}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <Pulse c={paused ? C.amber : C.green} s={6} />
-          <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: paused ? C.amber : C.green, letterSpacing: 2 }}>{paused ? "PAUSED" : "ACTIVE"}</span>
+          <Pulse c={navPulse.col} s={6} />
+          <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: navPulse.col, letterSpacing: 2 }}>{navPulse.label}</span>
         </div>
       </nav>
 
@@ -398,10 +433,30 @@ export default function Nexus() {
             />
             <button
               type="button"
-              onClick={() => launch(goal)}
-              style={{ background: `linear-gradient(135deg, ${C.accent}, ${C.accent2})`, border: "none", borderRadius: 12, padding: "14px 32px", color: "#000", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "var(--head)", letterSpacing: 3 }}
+              disabled={launching}
+              onClick={async () => {
+                const sid = await launch(goal);
+                if (sid) {
+                  requestAnimationFrame(() => {
+                    document.getElementById("workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  });
+                }
+              }}
+              style={{
+                background: launching ? C.border : `linear-gradient(135deg, ${C.accent}, ${C.accent2})`,
+                border: "none",
+                borderRadius: 12,
+                padding: "14px 32px",
+                color: launching ? C.sub : "#000",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: launching ? "wait" : "pointer",
+                fontFamily: "var(--head)",
+                letterSpacing: 3,
+                opacity: launching ? 0.85 : 1,
+              }}
             >
-              LAUNCH AGENT
+              {launching ? "STARTING…" : "LAUNCH AGENT"}
             </button>
           </div>
           {launchError && (
@@ -437,34 +492,52 @@ export default function Nexus() {
           {/* Task Graph */}
           <div style={{ background: C.glass, border: `1px solid ${C.border}`, borderRadius: 20, padding: 28, backdropFilter: "blur(16px)" }}>
             <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: C.dim, letterSpacing: 4, marginBottom: 20 }}>TASK GRAPH</div>
-            {TASKS.map((tk, i) => {
-              const col = tk.st === "done" ? C.green : tk.st === "active" ? C.accent : C.dim;
-              return (
-                <div key={tk.id} style={{ display: "flex", gap: 14, opacity: tk.st === "pending" ? 0.3 : 1 }}>
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", minWidth: 32 }}>
-                    <div style={{ width: 32, height: 32, borderRadius: 10, border: `1.5px solid ${col}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, color: col, background: tk.st === "done" ? `${col}10` : "transparent", boxShadow: tk.st === "active" ? `0 0 16px ${C.accent}18` : "none" }}>
-                      {tk.st === "active" ? <Pulse c={C.accent} s={6} /> : tk.st === "done" ? "✓" : tk.id}
+            {graphTasks.length === 0 ? (
+              <div style={{ padding: "20px 0", fontSize: 13, color: C.sub, lineHeight: 1.7, fontFamily: "var(--body)" }}>
+                No run yet. Enter a goal in the hero and click <strong style={{ color: C.accent }}>Launch</strong> — the live task plan will appear here.
+              </div>
+            ) : (
+              graphTasks.map((tk, i) => {
+                const col =
+                  tk.st === "done" ? C.green : tk.st === "active" ? C.accent : tk.st === "failed" ? C.red : C.dim;
+                return (
+                  <div key={tk.id} style={{ display: "flex", gap: 14, opacity: tk.st === "pending" ? 0.45 : 1 }}>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", minWidth: 32 }}>
+                      <div style={{ width: 32, height: 32, borderRadius: 10, border: `1.5px solid ${col}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, color: col, background: tk.st === "done" ? `${col}10` : "transparent", boxShadow: tk.st === "active" ? `0 0 16px ${C.accent}18` : "none" }}>
+                        {tk.st === "active" ? <Pulse c={C.accent} s={6} /> : tk.st === "done" ? "✓" : tk.st === "failed" ? "!" : tk.id}
+                      </div>
+                      {i < graphTasks.length - 1 && <div style={{ width: 1.5, minHeight: 28, background: tk.st === "done" ? `${col}50` : C.border }} />}
                     </div>
-                    {i < TASKS.length - 1 && <div style={{ width: 1.5, minHeight: 28, background: tk.st === "done" ? `${col}50` : C.border }} />}
-                  </div>
-                  <div style={{ flex: 1, paddingBottom: i < TASKS.length - 1 ? 8 : 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, color: tk.st === "pending" ? C.dim : C.text, fontFamily: "var(--body)", marginBottom: 3 }}>{tk.label}</div>
-                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                      <span style={{ fontSize: 8, padding: "2px 8px", borderRadius: 4, background: `${C.accent2}10`, color: C.accent2, fontFamily: "var(--mono)", letterSpacing: 1.5, textTransform: "uppercase" }}>{tk.tool}</span>
-                      {tk.time !== "—" && <span style={{ fontSize: 9, color: C.dim, fontFamily: "var(--mono)" }}>{tk.time}</span>}
+                    <div style={{ flex: 1, paddingBottom: i < graphTasks.length - 1 ? 8 : 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: tk.st === "pending" ? C.dim : C.text, fontFamily: "var(--body)", marginBottom: 3 }}>{tk.label}</div>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <span style={{ fontSize: 8, padding: "2px 8px", borderRadius: 4, background: `${C.accent2}10`, color: C.accent2, fontFamily: "var(--mono)", letterSpacing: 1.5, textTransform: "uppercase" }}>{tk.tool}</span>
+                        {tk.time !== "—" && <span style={{ fontSize: 9, color: C.dim, fontFamily: "var(--mono)" }}>{tk.time}</span>}
+                      </div>
+                      {tk.out && tk.st !== "pending" && <div style={{ fontSize: 11, color: C.sub, marginTop: 5, lineHeight: 1.6 }}>{tk.out}</div>}
                     </div>
-                    {tk.out && tk.st !== "pending" && <div style={{ fontSize: 11, color: C.sub, marginTop: 5, lineHeight: 1.6 }}>{tk.out}</div>}
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
             {/* Controls */}
             <div style={{ marginTop: 20, paddingTop: 16, borderTop: `1px solid ${C.border}` }}>
               <div style={{ fontFamily: "var(--mono)", fontSize: 8, color: C.dim, letterSpacing: 4, marginBottom: 10 }}>HUMAN-IN-THE-LOOP</div>
               <div style={{ display: "flex", gap: 8 }}>
                 {[
-                  { label: paused ? "▶ RESUME" : "❚❚ PAUSE", col: paused ? C.amber : C.red, fn: () => setPaused(!paused) },
-                  { label: "↻ REDIRECT", col: C.accent, fn: () => {} },
+                  {
+                    label: isPaused ? "▶ RESUME" : "❚❚ PAUSE",
+                    col: isPaused ? C.amber : C.red,
+                    fn: () => (isPaused ? resume() : pause()),
+                  },
+                  {
+                    label: "↻ REDIRECT",
+                    col: C.accent,
+                    fn: () => {
+                      const t = typeof window !== "undefined" && window.prompt("New direction for the agent (min 5 characters):");
+                      if (t && t.trim().length >= 5) redirect(t.trim());
+                    },
+                  },
                   { label: "✓ APPROVE", col: C.green, fn: () => {} },
                 ].map((b, i) => (
                   <button key={i} onClick={b.fn} style={{ flex: 1, padding: "9px 0", borderRadius: 8, background: `${b.col}08`, border: `1px solid ${b.col}20`, color: b.col, fontSize: 9, fontWeight: 700, cursor: "pointer", fontFamily: "var(--head)", letterSpacing: 2 }}>{b.label}</button>
@@ -476,25 +549,29 @@ export default function Nexus() {
           {/* Stream */}
           <div style={{ background: C.glass, border: `1px solid ${C.border}`, borderRadius: 20, padding: 28, backdropFilter: "blur(16px)" }}>
             <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: C.dim, letterSpacing: 4, marginBottom: 20 }}>AGENT STREAM</div>
-            {paused && (
+            {isPaused && (
               <div style={{ padding: "10px 16px", borderRadius: 10, marginBottom: 14, background: `${C.amber}06`, border: `1px solid ${C.amber}15`, display: "flex", alignItems: "center", gap: 10 }}>
                 <Pulse c={C.amber} s={5} />
                 <span style={{ fontSize: 12, color: C.amber, fontFamily: "var(--body)" }}>Agent paused — waiting for your direction</span>
               </div>
             )}
-            {STREAM.map((s, i) => {
-              const cfg = { think: { col: C.accent2, ico: "◆" }, act: { col: C.accent, ico: "▸" }, data: { col: C.green, ico: "●" } }[s.type];
+            {streamItems.map((s, i) => {
+              const cfg =
+                { think: { col: C.accent2, ico: "◆" }, act: { col: C.accent, ico: "▸" }, data: { col: C.green, ico: "●" }, error: { col: C.red, ico: "!" }, complete: { col: C.green, ico: "✓" }, paused: { col: C.amber, ico: "❚" } }[s.type] || {
+                  col: C.dim,
+                  ico: "·",
+                };
               return (
-                <div key={i} style={{ display: "flex", gap: 12, padding: "10px 0", borderBottom: `1px solid ${C.border}` }}>
-                  <span style={{ minWidth: 48, fontSize: 8, color: cfg.col, fontFamily: "var(--mono)", letterSpacing: 1.5, marginTop: 3 }}>{cfg.ico} {s.type.toUpperCase()}</span>
+                <div key={`${s.timestamp ?? i}-${i}`} style={{ display: "flex", gap: 12, padding: "10px 0", borderBottom: `1px solid ${C.border}` }}>
+                  <span style={{ minWidth: 48, fontSize: 8, color: cfg.col, fontFamily: "var(--mono)", letterSpacing: 1.5, marginTop: 3 }}>{cfg.ico} {String(s.type || "msg").toUpperCase()}</span>
                   <span style={{ fontSize: 12, color: "rgba(255,255,255,0.6)", lineHeight: 1.7, fontFamily: "var(--body)" }}>{s.text}</span>
                 </div>
               );
             })}
-            {!paused && (
+            {status === "running" && !isPaused && (
               <div style={{ display: "flex", gap: 6, padding: "14px 0", alignItems: "center" }}>
                 <span style={{ color: C.accent2, fontSize: 8, fontFamily: "var(--mono)", width: 48, letterSpacing: 1.5 }}>◆ THINK</span>
-                {[0, 1, 2].map(i => <div key={i} style={{ width: 4, height: 4, borderRadius: "50%", background: C.accent2, animation: `nx-dot 1.2s ease ${i * 0.2}s infinite` }} />)}
+                {[0, 1, 2].map((j) => <div key={j} style={{ width: 4, height: 4, borderRadius: "50%", background: C.accent2, animation: `nx-dot 1.2s ease ${j * 0.2}s infinite` }} />)}
               </div>
             )}
           </div>
